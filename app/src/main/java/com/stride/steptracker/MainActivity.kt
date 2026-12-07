@@ -261,4 +261,5 @@ private fun MonthlyBars(values: List<Long>, maxValue: Long) {
 }
 
 private fun Long.pretty(): String = String.format(Locale.US, "%,d", this)
+private fun Int.pretty(): String = String.format(Locale.US, "%,d", this)
 private fun Double.format1(): String = String.format(Locale.US, "%.1f", this)
