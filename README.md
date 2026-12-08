@@ -72,3 +72,12 @@ CSV export is intentionally not included.
 ## Build verification status
 
 This source package has been updated, but an Android Gradle build has not been run in this environment. Run the included GitHub Actions workflow and confirm that `assembleDebug` succeeds before installing the APK.
+
+
+## App icon
+
+The Stride launcher icon is included at `app/src/main/res/mipmap-nodpi/ic_launcher.png` and is referenced by both the `android:icon` and `android:roundIcon` manifest attributes.
+
+## Latest package
+
+This source package is version 1.3.0 (versionCode 4). It retains the Android Gradle Plugin 8.9.1, Gradle 8.11.1, and compile SDK 36 configuration required by the Health Connect 1.1.0 dependency.
