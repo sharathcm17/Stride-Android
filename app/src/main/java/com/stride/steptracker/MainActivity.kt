@@ -160,6 +160,33 @@ class MainActivity : ComponentActivity() {
                                     SummaryStat("DAILY AVG", avg.pretty())
                                     SummaryStat("GOAL DAYS", "${values.count { it >= goal }}")
                                 }
+                                Spacer(Modifier.height(18.dp))
+                                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .08f))
+                                Spacer(Modifier.height(12.dp))
+                                Text("DAILY BREAKDOWN", fontSize = 11.sp, letterSpacing = 1.2.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f), fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(6.dp))
+                                values.forEachIndexed { index, daySteps ->
+                                    val daysAgo = values.size - 1 - index
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column {
+                                            Text(dayLabel(daysAgo), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                            Text(if (daysAgo == 0) "Today" else if (daysAgo == 1) "Yesterday" else " ", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .45f))
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text("${daySteps.pretty()} steps", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                            if (daySteps >= goal) {
+                                                Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary.copy(alpha = .12f)) {
+                                                    Text("GOAL", modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp), fontSize = 9.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (index != values.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .05f))
+                                }
                             }
                         }
                     }
@@ -205,6 +232,11 @@ class MainActivity : ComponentActivity() {
     private fun dateKey(daysAgo: Int): String {
         val calendar = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -daysAgo) }
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(calendar.time)
+    }
+
+    private fun dayLabel(daysAgo: Int): String {
+        val calendar = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -daysAgo) }
+        return SimpleDateFormat("EEE, dd MMM", Locale.getDefault()).format(calendar.time)
     }
 }
 
