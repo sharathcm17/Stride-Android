@@ -1,77 +1,74 @@
 # Stride — Minimal Android Step Tracker
 
-A small, offline-first native Android step tracker built with Kotlin and Jetpack Compose.
+A native Android step tracker built with Kotlin and Jetpack Compose. It is designed for personal installation, local storage, and no advertising or account requirement.
 
 ## Features
 
-- Reads the device hardware `TYPE_STEP_COUNTER` sensor.
-- Tracks daily totals locally using SharedPreferences.
-- Keeps a foreground tracking service running so steps continue to be recorded while the app is not on screen.
-- Daily goal slider (2,000–20,000 steps; 500-step increments).
-- Weekly and rolling 30-day dashboards, including totals, daily average, and goal days.
-- Distance and calorie estimates (simple estimates; actual values vary by stride length and body characteristics).
-- Local milestone notifications at each 5,000-step threshold.
-- No account, ads, analytics SDK, internet permission, or paid service.
+- Automatic all-day tracking from the phone's hardware `TYPE_STEP_COUNTER` sensor while the health foreground service is running.
+- Local Room database for daily totals, hourly totals, sensor checkpoints, and app settings.
+- One-time import of existing Stride SharedPreferences history/settings into Room on upgrade. Room is the durable source of truth; SharedPreferences is kept as a compatibility mirror for the existing UI/settings migration path.
+- Midnight and hour-boundary allocation: when the cumulative sensor reports a delta after an interval that crossed a date/hour boundary, Stride apportions the delta by elapsed time across the local-hour buckets. Android does not provide a timestamp for each individual step through `TYPE_STEP_COUNTER`, so this split is an estimate rather than exact step timing. The allocated sum is kept equal to the sensor delta.
+- Reboot baseline handling: a lower cumulative sensor value resets the sensor baseline instead of creating negative steps.
+- Optional Health Connect read integration for `StepsRecord`: user permission is requested explicitly, and selected-day totals/hourly buckets are shown separately from Stride's direct phone-sensor totals to avoid double-counting.
+- Daily calendar history, hourly activity chart, weekly/monthly summaries, configurable daily goal, dark mode, and configurable milestone notifications.
+- No `INTERNET` permission, ads SDK, analytics SDK, account, or cloud upload.
 
-## Requirements
+## Health Connect behavior
+
+Stride requests only read access to Health Connect step records. The user can deny or revoke this permission at any time. Health Connect totals are presented as a separate source; Stride never adds them to the phone sensor totals. On devices where Health Connect is unavailable or needs an update, the app continues to use the phone sensor if available. Health Connect history may be limited by the permissions granted by the user/provider.
+
+## Step timing accuracy
+
+The Android step-counter sensor reports a cumulative count, not the time of every step. Stride stores the wall-clock time associated with each sensor callback. If a later callback spans midnight or an hour boundary, the difference is distributed proportionally by elapsed time into each local-hour bucket. This substantially improves date attribution over assigning the entire delta to the final callback's day, but it cannot reconstruct the exact distribution of individual steps during a long callback gap. A device reboot resets the cumulative sensor baseline; steps that occurred after the last callback but before reboot cannot be recovered from this sensor alone.
+
+## Build requirements
 
 - Android Studio Ladybug or newer
 - JDK 17
 - Android SDK Platform 35 and Build Tools 35.x
-- Gradle 8.9 (the project uses Android Gradle Plugin 8.7.3)
-- A phone with a hardware step-counter sensor; emulator step data is generally unavailable
+- Gradle 8.9 (Android Gradle Plugin 8.7.3)
+- A phone with a hardware step-counter sensor for direct sensor tracking
 
-## Build a debug APK
+The repository includes the Gradle wrapper properties but not the wrapper JAR. The GitHub Actions workflow installs Gradle 8.9 directly and runs `gradle assembleDebug`.
 
-This source bundle includes the Gradle wrapper configuration but not the wrapper JAR. On a development machine with Gradle 8.9 installed, open a terminal in this folder and run:
+### Build locally
 
-```bash
-gradle wrapper --gradle-version 8.9
-./gradlew assembleDebug
-```
-
-On Windows PowerShell:
+From the `StrideAndroid` project root:
 
 ```powershell
 gradle wrapper --gradle-version 8.9
 .\gradlew.bat assembleDebug
 ```
 
-The APK will be created at:
+The debug APK is at `app/build/outputs/apk/debug/app-debug.apk`.
 
-`app/build/outputs/apk/debug/app-debug.apk`
+### Build with GitHub Actions
 
-Alternatively, open the folder in Android Studio after installing the requirements, let Android Studio sync Gradle, then choose **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
+1. Upload the contents of this project folder to the repository root, including `.github`.
+2. Open **Actions** and run **Build Stride APK**, or push to `main` / `master`.
+3. Download the `stride-debug-apk` artifact from the completed run.
+4. Extract and install `app-debug.apk` on your phone.
 
-## Install
+## Permissions
 
-Copy `app-debug.apk` to the phone and open it, or connect the phone with USB debugging enabled and run:
+- Physical activity (`ACTIVITY_RECOGNITION`) for the phone's step sensor.
+- Notifications (optional, for milestone alerts).
+- Health Connect read steps permission (optional, requested only when the user connects Health Connect).
+- Android health foreground-service permissions for ongoing direct sensor tracking.
 
-```bash
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-```
+## Limitations
 
-Grant **Physical activity** permission when prompted. Allow notifications if you want milestone alerts. Android displays an ongoing notification while the background step-tracking service is active.
+- Step history begins when tracking is first enabled. The app cannot reconstruct steps from before its initial sensor baseline unless they are available from Health Connect and permission is granted.
+- `TYPE_STEP_COUNTER` is not an exact event log. Hourly and midnight splits across callback gaps are proportional estimates.
+- Reboot resets the hardware cumulative counter. The app resets its baseline safely but cannot recover unreported pre-reboot steps.
+- Clearing app data or uninstalling the app deletes local Room history.
+- Distance and calorie values are rough estimates, not medical measurements.
+- The APK is a debug build for personal installation, not a Play Store-signed release.
 
-## Important behavior and limitations
+## CSV export
 
-- Step counts begin accumulating after the app is first granted permission and its tracking service starts. The app cannot reconstruct earlier steps from before its first baseline was recorded.
-- The hardware sensor reports cumulative steps since device boot. A reboot is handled by resetting the baseline when the sensor count drops.
-- Daily history is stored locally on this device. Clearing app data or uninstalling the app removes that history.
-- Some phones do not expose a hardware step-counter sensor, or restrict background services aggressively. Such devices may not track reliably.
-- Distance and calorie figures are estimates, not medical measurements.
-- The app currently uses a foreground notification for continuous tracking; Android may show battery/background-service controls depending on the phone manufacturer.
+CSV export is intentionally not included.
 
-## Privacy
+## Build verification status
 
-The manifest intentionally declares no `INTERNET` permission. Step history and goal settings remain in local app storage.
-
-## Build the APK in GitHub Actions (no local Android SDK needed)
-
-1. Create a new GitHub repository and upload this project folder.
-2. Open the repository's **Actions** tab.
-3. Run **Build Stride APK** (or push to the `main` / `master` branch).
-4. When the workflow completes, open the run and download the `stride-debug-apk` artifact.
-5. Extract `app-debug.apk` and install it on your Android phone.
-
-The workflow installs Gradle and uses the hosted Android build environment to compile the project. This creates a debug APK for personal installation, not a Play Store-signed release.
+This source package has been updated, but an Android Gradle build has not been run in this environment. Run the included GitHub Actions workflow and confirm that `assembleDebug` succeeds before installing the APK.

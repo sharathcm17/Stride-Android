@@ -1,6 +1,7 @@
 package com.stride.steptracker
 
 import android.Manifest
+import android.app.DatePickerDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.Sensor
@@ -11,6 +12,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.PermissionController
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -28,6 +31,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import com.stride.steptracker.data.StrideDatabase
+import com.stride.steptracker.data.AppSettingEntity
+import com.stride.steptracker.data.importLegacyPreferences
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -44,7 +51,10 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun StrideApp() {
-        var dark by remember { mutableStateOf(false) }
+        var dark by remember { mutableStateOf(prefs.getBoolean("dark_mode", false)) }
+        var selectedDate by remember { mutableStateOf(Calendar.getInstance().timeInMillis) }
+        var milestoneEnabled by remember { mutableStateOf(prefs.getBoolean(StepTrackingService.KEY_MILESTONES_ENABLED, true)) }
+        var milestoneInterval by remember { mutableIntStateOf(prefs.getInt(StepTrackingService.KEY_MILESTONE_INTERVAL, 5000)) }
         val colors = if (dark) darkColorScheme(
             primary = androidx.compose.ui.graphics.Color(0xFF72D5B0),
             onPrimary = androidx.compose.ui.graphics.Color(0xFF073B2D),
@@ -64,9 +74,27 @@ class MainActivity : ComponentActivity() {
         )
         MaterialTheme(colorScheme = colors) {
             var steps by remember { mutableLongStateOf(todaySteps()) }
+            var history by remember { mutableStateOf(lastDays(30)) }
+            var selectedTotal by remember { mutableLongStateOf(0L) }
+            var selectedHourly by remember { mutableStateOf(List(24) { 0L }) }
+            val database = remember { StrideDatabase.get(this@MainActivity) }
             var goal by remember { mutableIntStateOf(prefs.getInt(StepTrackingService.KEY_GOAL, StepTrackingService.DEFAULT_GOAL)) }
             var range by remember { mutableStateOf("Week") }
             var sensorAvailable by remember { mutableStateOf(hasStepSensor()) }
+            var healthStatus by remember { mutableStateOf("Not connected") }
+            var healthDay by remember { mutableStateOf<HealthConnectDay?>(null) }
+            val healthRepository = remember { HealthConnectRepository(this@MainActivity) }
+            val coroutineScope = rememberCoroutineScope()
+            val healthPermissionLauncher = rememberLauncherForActivityResult(
+                PermissionController.createRequestPermissionResultContract()
+            ) { granted ->
+                if (healthRepository.readStepsPermission in granted) {
+                    healthStatus = "Connected — read access granted"
+                    coroutineScope.launch { healthDay = healthRepository.readDay(selectedDate) }
+                } else {
+                    healthStatus = "Permission not granted"
+                }
+            }
             val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
                 val activityGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
                     result[Manifest.permission.ACTIVITY_RECOGNITION] == true ||
@@ -75,6 +103,8 @@ class MainActivity : ComponentActivity() {
             }
 
             LaunchedEffect(Unit) {
+                // Import existing SharedPreferences history before starting the new Room-backed tracker.
+                database.importLegacyPreferences(this@MainActivity)
                 val missing = buildList {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED) add(Manifest.permission.ACTIVITY_RECOGNITION)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) add(Manifest.permission.POST_NOTIFICATIONS)
@@ -82,7 +112,26 @@ class MainActivity : ComponentActivity() {
                 if (missing.isNotEmpty()) permissionLauncher.launch(missing.toTypedArray()) else startTracking()
             }
             LaunchedEffect(Unit) {
-                while (true) { steps = todaySteps(); delay(1500) }
+                while (true) {
+                    val dao = database.dao()
+                    steps = dao.dailySteps(dateKey(0)) ?: 0L
+                    history = (29 downTo 0).map { offset -> dao.dailySteps(dateKey(offset)) ?: 0L }
+                    delay(1500)
+                }
+            }
+            LaunchedEffect(selectedDate) {
+                val key = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(selectedDate))
+                while (true) {
+                    val dao = database.dao()
+                    selectedTotal = dao.dailySteps(key) ?: 0L
+                    selectedHourly = (0..23).map { hour -> dao.hourlySteps(key, hour) ?: 0L }
+                    delay(1500)
+                }
+            }
+            LaunchedEffect(selectedDate, healthStatus) {
+                if (healthStatus.startsWith("Connected")) {
+                    healthDay = runCatching { healthRepository.readDay(selectedDate) }.getOrNull()
+                }
             }
 
             Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
@@ -98,7 +147,11 @@ class MainActivity : ComponentActivity() {
                                 Text("A little progress every day", color = MaterialTheme.colorScheme.onSurface.copy(alpha = .58f), fontSize = 13.sp)
                             }
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                TextButton(onClick = { dark = !dark }) { Text(if (dark) "Light" else "Dark", fontSize = 12.sp) }
+                                TextButton(onClick = {
+                                    dark = !dark
+                                    prefs.edit().putBoolean("dark_mode", dark).apply()
+                                    coroutineScope.launch { database.dao().saveSetting(AppSettingEntity("dark_mode", if (dark) 1L else 0L)) }
+                                }) { Text(if (dark) "Light" else "Dark", fontSize = 12.sp) }
                                 Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary.copy(alpha = .10f)) {
                                     Text("NO ADS", color = MaterialTheme.colorScheme.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp))
                                 }
@@ -143,7 +196,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     item {
-                        val values = if (range == "Week") lastDays(7) else lastDays(30)
+                        val values = if (range == "Week") history.takeLast(7) else history
                         val maxValue = maxOf(goal.toLong(), values.maxOrNull() ?: goal.toLong(), 1L)
                         Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                             Column(Modifier.fillMaxWidth().padding(18.dp)) {
@@ -192,12 +245,115 @@ class MainActivity : ComponentActivity() {
                     }
                     item {
                         Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Column {
+                                        Text("Calendar history", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                        Text(SimpleDateFormat("EEEE, dd MMM yyyy", Locale.getDefault()).format(Date(selectedDate)), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .55f))
+                                    }
+                                    TextButton(onClick = {
+                                        val c = Calendar.getInstance().apply { timeInMillis = selectedDate }
+                                        DatePickerDialog(this@MainActivity, { _, year, month, day ->
+                                            selectedDate = Calendar.getInstance().apply { set(year, month, day, 12, 0, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
+                                        }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).apply {
+                                            datePicker.maxDate = System.currentTimeMillis()
+                                            show()
+                                        }
+                                    }) { Text("Choose date") }
+                                }
+                                Text(selectedTotal.pretty() + " steps", fontSize = 25.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.height(14.dp))
+                                Text("HOURLY ACTIVITY", fontSize = 10.sp, letterSpacing = 1.1.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .55f), fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(8.dp))
+                                HourlyBars(selectedHourly)
+                                Spacer(Modifier.height(5.dp))
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("12 AM", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f))
+                                    Text("6 AM", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f))
+                                    Text("12 PM", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f))
+                                    Text("6 PM", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f))
+                                    Text("11 PM", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f))
+                                }
+                                Spacer(Modifier.height(12.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(onClick = { selectedDate = Calendar.getInstance().apply { timeInMillis = selectedDate; add(Calendar.DAY_OF_YEAR, -1) }.timeInMillis }) { Text("← Previous day") }
+                                    TextButton(onClick = { selectedDate = Calendar.getInstance().apply { timeInMillis = selectedDate; add(Calendar.DAY_OF_YEAR, 1) }.timeInMillis.coerceAtMost(System.currentTimeMillis()) }) { Text("Next day →") }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                                Text("Health Connect", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                Spacer(Modifier.height(4.dp))
+                                Text("Read step totals and hourly activity from Health Connect. These totals are shown separately from Stride's phone-sensor count to prevent double-counting.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .6f))
+                                Spacer(Modifier.height(8.dp))
+                                Text(healthStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.height(8.dp))
+                                Button(onClick = {
+                                    when (HealthConnectClient.getSdkStatus(this@MainActivity)) {
+                                        HealthConnectClient.SDK_AVAILABLE -> coroutineScope.launch {
+                                            try {
+                                                if (healthRepository.hasPermission()) {
+                                                    healthStatus = "Connected — read access granted"
+                                                    healthDay = healthRepository.readDay(selectedDate)
+                                                } else {
+                                                    healthPermissionLauncher.launch(setOf(healthRepository.readStepsPermission))
+                                                }
+                                            } catch (error: Exception) {
+                                                healthStatus = "Unable to read Health Connect: ${error.message ?: "try again"}"
+                                            }
+                                        }
+                                        HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED -> healthStatus = "Please install or update Health Connect"
+                                        else -> healthStatus = "Health Connect is not available on this device"
+                                    }
+                                }, modifier = Modifier.fillMaxWidth()) {
+                                    Text(if (healthStatus.startsWith("Connected")) "Refresh Health Connect" else "Connect Health Connect")
+                                }
+                                healthDay?.let { day ->
+                                    Spacer(Modifier.height(8.dp))
+                                    Text("${day.total.pretty()} Health Connect steps", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                    Spacer(Modifier.height(8.dp))
+                                    HourlyBars(day.hourly)
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                            Column(Modifier.padding(18.dp)) {
+                                Text("Notifications", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Step milestones", fontSize = 14.sp)
+                                        Text("Notify when you reach a step milestone", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .55f))
+                                    }
+                                    Switch(checked = milestoneEnabled, onCheckedChange = {
+                                        milestoneEnabled = it
+                                        prefs.edit().putBoolean(StepTrackingService.KEY_MILESTONES_ENABLED, it).apply()
+                                        coroutineScope.launch { database.dao().saveSetting(AppSettingEntity(StepTrackingService.KEY_MILESTONES_ENABLED, if (it) 1L else 0L)) }
+                                    })
+                                }
+                                Text("Milestone interval: ${milestoneInterval.pretty()} steps", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Slider(value = milestoneInterval.toFloat(), onValueChange = { milestoneInterval = (it / 1000f).roundToInt() * 1000 }, valueRange = 1000f..10000f, steps = 8, onValueChangeFinished = {
+                                    prefs.edit().putInt(StepTrackingService.KEY_MILESTONE_INTERVAL, milestoneInterval).apply()
+                                    coroutineScope.launch { database.dao().saveSetting(AppSettingEntity(StepTrackingService.KEY_MILESTONE_INTERVAL, milestoneInterval.toLong())) }
+                                }, enabled = milestoneEnabled)
+                            }
+                        }
+                    }
+                    item {
+                        Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                             Column(Modifier.padding(18.dp)) {
                                 Text("Daily step goal", fontWeight = FontWeight.Bold, fontSize = 17.sp)
                                 Text("Make your target work for you", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .55f))
                                 Spacer(Modifier.height(10.dp))
                                 Text(goal.pretty(), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                Slider(value = goal.toFloat(), onValueChange = { goal = (it / 500f).roundToInt() * 500 }, valueRange = 2000f..20000f, steps = 35, onValueChangeFinished = { prefs.edit().putInt(StepTrackingService.KEY_GOAL, goal).apply() })
+                                Slider(value = goal.toFloat(), onValueChange = { goal = (it / 500f).roundToInt() * 500 }, valueRange = 2000f..20000f, steps = 35, onValueChangeFinished = {
+                                    prefs.edit().putInt(StepTrackingService.KEY_GOAL, goal).apply()
+                                    coroutineScope.launch { database.dao().saveSetting(AppSettingEntity(StepTrackingService.KEY_GOAL, goal.toLong())) }
+                                })
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text("2,000", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f))
                                     Text("20,000", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f))
@@ -289,6 +445,21 @@ private fun MonthlyBars(values: List<Long>, maxValue: Long) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text("30 days ago", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f))
         Text("Today", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f))
+    }
+}
+
+@Composable
+private fun HourlyBars(values: List<Long>) {
+    val maxValue = (values.maxOrNull() ?: 0L).coerceAtLeast(1L)
+    Row(Modifier.fillMaxWidth().height(105.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
+        values.forEach { value ->
+            Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.BottomCenter) {
+                if (value > 0L) Box(
+                    Modifier.fillMaxWidth().fillMaxHeight((value.toFloat() / maxValue).coerceIn(.04f, 1f))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = .78f), RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                )
+            }
+        }
     }
 }
 
