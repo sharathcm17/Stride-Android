@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "com.stride.steptracker"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.stride.steptracker"
