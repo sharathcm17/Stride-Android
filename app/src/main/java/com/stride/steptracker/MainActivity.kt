@@ -74,7 +74,7 @@ class MainActivity : ComponentActivity() {
         )
         MaterialTheme(colorScheme = colors) {
             var steps by remember { mutableLongStateOf(todaySteps()) }
-            var history by remember { mutableStateOf(lastDays(30)) }
+            var history by remember { mutableStateOf(lastDays(42)) }
             var selectedTotal by remember { mutableLongStateOf(0L) }
             var selectedHourly by remember { mutableStateOf(List(24) { 0L }) }
             val database = remember { StrideDatabase.get(this@MainActivity) }
@@ -115,7 +115,7 @@ class MainActivity : ComponentActivity() {
                 while (true) {
                     val dao = database.dao()
                     steps = dao.dailySteps(dateKey(0)) ?: 0L
-                    history = (29 downTo 0).map { offset -> dao.dailySteps(dateKey(offset)) ?: 0L }
+                    history = (41 downTo 0).map { offset -> dao.dailySteps(dateKey(offset)) ?: 0L }
                     delay(1500)
                 }
             }
@@ -189,56 +189,30 @@ class MainActivity : ComponentActivity() {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("Your activity", fontSize = 20.sp, fontWeight = FontWeight.Bold)
                             SingleChoiceSegmentedButtonRow {
-                                listOf("Week", "Month").forEachIndexed { index, label ->
+                                listOf("Week", "Weekly Avg").forEachIndexed { index, label ->
                                     SegmentedButton(selected = range == label, onClick = { range = label }, shape = SegmentedButtonDefaults.itemShape(index, 2)) { Text(label, fontSize = 12.sp) }
                                 }
                             }
                         }
                     }
                     item {
-                        val values = if (range == "Week") history.takeLast(7) else history
+                        val weeklyAverages = calendarWeeklyAverages(history)
+                        val values = if (range == "Week") history.takeLast(7) else weeklyAverages.map { it.second }
                         val maxValue = maxOf(goal.toLong(), values.maxOrNull() ?: goal.toLong(), 1L)
                         Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                             Column(Modifier.fillMaxWidth().padding(18.dp)) {
-                                Text(if (range == "Week") "LAST 7 DAYS" else "LAST 30 DAYS", fontSize = 11.sp, letterSpacing = 1.2.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f), fontWeight = FontWeight.Bold)
+                                Text(if (range == "Week") "LAST 7 DAYS" else "WEEKLY DAILY AVERAGE", fontSize = 11.sp, letterSpacing = 1.2.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f), fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.height(14.dp))
-                                if (range == "Week") WeeklyBars(values, maxValue) else MonthlyBars(values, maxValue)
+                                if (range == "Week") WeeklyBars(values, maxValue) else WeeklyAverageBars(weeklyAverages, maxValue)
                                 Spacer(Modifier.height(14.dp))
                                 HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .08f))
                                 Spacer(Modifier.height(12.dp))
                                 val total = values.sum()
                                 val avg = if (values.isNotEmpty()) total / values.size else 0L
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    SummaryStat("TOTAL", total.pretty())
-                                    SummaryStat("DAILY AVG", avg.pretty())
-                                    SummaryStat("GOAL DAYS", "${values.count { it >= goal }}")
-                                }
-                                Spacer(Modifier.height(18.dp))
-                                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .08f))
-                                Spacer(Modifier.height(12.dp))
-                                Text("DAILY BREAKDOWN", fontSize = 11.sp, letterSpacing = 1.2.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f), fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.height(6.dp))
-                                values.forEachIndexed { index, daySteps ->
-                                    val daysAgo = values.size - 1 - index
-                                    Row(
-                                        Modifier.fillMaxWidth().padding(vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column {
-                                            Text(dayLabel(daysAgo), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                            Text(if (daysAgo == 0) "Today" else if (daysAgo == 1) "Yesterday" else " ", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .45f))
-                                        }
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Text("${daySteps.pretty()} steps", fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                            if (daySteps >= goal) {
-                                                Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary.copy(alpha = .12f)) {
-                                                    Text("GOAL", modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp), fontSize = 9.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if (index != values.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .05f))
+                                    SummaryStat(if (range == "Week") "7-DAY TOTAL" else "WEEKLY AVG", if (range == "Week") total.pretty() else avg.pretty())
+                                    SummaryStat(if (range == "Week") "DAILY AVG" else "BEST WEEK", if (range == "Week") avg.pretty() else (values.maxOrNull() ?: 0L).pretty())
+                                    SummaryStat(if (range == "Week") "GOAL DAYS" else "WEEKS AT GOAL", "${values.count { it >= goal }}")
                                 }
                             }
                         }
@@ -390,10 +364,6 @@ class MainActivity : ComponentActivity() {
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(calendar.time)
     }
 
-    private fun dayLabel(daysAgo: Int): String {
-        val calendar = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -daysAgo) }
-        return SimpleDateFormat("EEE, dd MMM", Locale.getDefault()).format(calendar.time)
-    }
 }
 
 @Composable
@@ -417,11 +387,13 @@ private fun SummaryStat(label: String, value: String) {
 
 @Composable
 private fun WeeklyBars(values: List<Long>, maxValue: Long) {
-    Row(Modifier.fillMaxWidth().height(132.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+    Row(Modifier.fillMaxWidth().height(158.dp), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.Bottom) {
         values.forEachIndexed { index, value ->
-            Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
+            Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(value.pretty(), fontSize = 8.sp, lineHeight = 9.sp, maxLines = 1, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .75f))
+                Spacer(Modifier.height(5.dp))
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
-                    Box(Modifier.fillMaxWidth(.65f).fillMaxHeight((value.toFloat() / maxValue).coerceIn(.025f, 1f)).background(if (index == values.lastIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = .35f), RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp)))
+                    Box(Modifier.fillMaxWidth(.68f).fillMaxHeight((value.toFloat() / maxValue).coerceIn(.025f, 1f)).background(if (index == values.lastIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = .35f), RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp)))
                 }
                 Spacer(Modifier.height(7.dp))
                 val calendar = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -(values.size - 1 - index)) }
@@ -433,18 +405,42 @@ private fun WeeklyBars(values: List<Long>, maxValue: Long) {
 }
 
 @Composable
-private fun MonthlyBars(values: List<Long>, maxValue: Long) {
-    Row(Modifier.fillMaxWidth().height(132.dp), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.Bottom) {
-        values.forEachIndexed { index, value ->
-            Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.BottomCenter) {
-                Box(Modifier.fillMaxWidth().fillMaxHeight((value.toFloat() / maxValue).coerceIn(.015f, 1f)).background(if (index == values.lastIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = .35f), RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp)))
+private fun WeeklyAverageBars(weeks: List<Pair<String, Long>>, maxValue: Long) {
+    Row(Modifier.fillMaxWidth().height(170.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+        weeks.forEachIndexed { index, week ->
+            Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(week.second.pretty(), fontSize = 9.sp, lineHeight = 10.sp, maxLines = 1, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .8f))
+                Spacer(Modifier.height(5.dp))
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+                    Box(Modifier.fillMaxWidth(.58f).fillMaxHeight((week.second.toFloat() / maxValue).coerceIn(.025f, 1f)).background(if (index == weeks.lastIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = .35f), RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp)))
+                }
+                Spacer(Modifier.height(7.dp))
+                Text(week.first, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .6f))
             }
         }
     }
-    Spacer(Modifier.height(6.dp))
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text("30 days ago", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f))
-        Text("Today", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f))
+}
+
+private fun calendarWeeklyAverages(dailyValues: List<Long>): List<Pair<String, Long>> {
+    val buckets = linkedMapOf<String, MutableList<Long>>()
+    dailyValues.forEachIndexed { index, steps ->
+        val day = Calendar.getInstance().apply {
+            add(Calendar.DAY_OF_YEAR, -(dailyValues.size - 1 - index))
+            set(Calendar.HOUR_OF_DAY, 12)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val weekStart = (day.clone() as Calendar).apply {
+            val offsetFromMonday = (get(Calendar.DAY_OF_WEEK) + 5) % 7
+            add(Calendar.DAY_OF_YEAR, -offsetFromMonday)
+        }
+        val key = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(weekStart.time)
+        buckets.getOrPut(key) { mutableListOf() }.add(steps)
+    }
+    return buckets.entries.toList().takeLast(5).mapIndexed { index, entry ->
+        val average = if (entry.value.isEmpty()) 0L else entry.value.sum() / entry.value.size
+        "W${index + 1}" to average
     }
 }
 
